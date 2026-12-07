@@ -147,12 +147,15 @@ void jxl_quantizer_read(jxl_br *br, jxl_quantizer *q) {
     q->quant_lf = jxl_br_u32(br, 16, 0, 1, 5, 1, 8, 1, 16);
 }
 
-void jxl_lf_chan_corr_read(jxl_br *br, jxl_lf_chan_corr *c, int xyb) {
+void jxl_lf_chan_corr_read(jxl_br *br, jxl_lf_chan_corr *c) {
     c->colour_factor = 84;
     c->base_correlation_x = 0.0f;
-    /* The default Y-to-B correlation only makes sense for XYB; a YCbCr or
-       plain-RGB frame has none (libjxl zeroes it in ColorCorrelationMap). */
-    c->base_correlation_b = xyb ? 1.0f : 0.0f;
+    /* The default Y-to-B correlation is 1.0 for every frame, XYB or not:
+       libjxl's decoder builds its ColorCorrelationMap with XYB = true. Only
+       its encoder zeroes it for non-XYB frames, and then writes the 0
+       explicitly (not "all default"). Affinity Photo writes plain-RGB VarDCT
+       frames that rely on the 1.0 default (issue #2). */
+    c->base_correlation_b = 1.0f;
     c->x_factor_lf = 128;
     c->b_factor_lf = 128;
     if (jxl_br_bool(br)) return;

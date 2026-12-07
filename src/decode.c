@@ -1026,7 +1026,7 @@ int jxl_frame_decode(jxl_ctx *ctx, jxl_doc *doc, const jxl_frame_header *fh,
             goto done;
         jxl_quantizer_read(br, &vd.quantizer);
         if (jxl_hf_block_ctx_read(ctx, br, &vd.block_ctx) != 0) goto done;
-        jxl_lf_chan_corr_read(br, &vd.chan_corr, meta->xyb_encoded);
+        jxl_lf_chan_corr_read(br, &vd.chan_corr);
         if (vd.quantizer.global_scale == 0 || vd.quantizer.quant_lf == 0) {
             JXL_ERR(ctx, "frame: zero quantizer scale");
             goto done;

@@ -1014,7 +1014,7 @@ void jxl_natural_orders_free(jxl_ctx *ctx, jxl_natural_orders *no);
 void jxl_quantizer_read(jxl_br *br, jxl_quantizer *q);
 /* xyb: whether the frame is XYB-encoded, which decides the default Y-to-B
    correlation. */
-void jxl_lf_chan_corr_read(jxl_br *br, jxl_lf_chan_corr *c, int xyb);
+void jxl_lf_chan_corr_read(jxl_br *br, jxl_lf_chan_corr *c);
 /* Per-channel subsampling shifts implied by the frame's jpeg_upsampling. */
 void jxl_jpeg_upsampling_shifts(const uint32_t ju[3], int idx, int *hs,
                                 int *vs);

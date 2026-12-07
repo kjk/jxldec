@@ -344,8 +344,11 @@ current; it lists the exact pass rate and every known gap.
   every per-group view into the coefficient and LF-quant planes must start at
   the *shifted* block origin. Getting this wrong still decodes -- it just
   produces a plausible, wrong image (mean 4/255).
-- Chroma-from-luma is skipped entirely when anything is subsampled, and the
-  default Y-to-B correlation is 1.0 only for XYB frames (0 otherwise).
+- Chroma-from-luma is skipped entirely when anything is subsampled. The
+  default Y-to-B correlation is 1.0 for **every** frame, XYB or not: libjxl's
+  *decoder* builds `ColorCorrelationMap` with `XYB = true`; only its encoder
+  passes `false`, and then writes the 0 explicitly. Affinity Photo writes
+  plain-RGB VarDCT frames relying on the 1.0 default (`test/data/affinity_rgb_vardct.jxl`).
 - Public names are `JXLDEC_`-prefixed (`JXLDEC_FORMAT_RGB24`, `JXLDEC_SIG_*`)
   precisely so `jxl.h` and libjxl's `jxl/decode.h` can share a translation
   unit -- `test/jxl_bench.c` relies on that. Internal-only uppercase names

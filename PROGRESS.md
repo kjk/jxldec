@@ -4,14 +4,14 @@ Milestone log for the C JPEG XL decoder. Newest first.
 
 ## Status summary
 
-`bun cmd/tests.ts -all` — 1580 corpus files (libjxl's testdata images × 23 cjxl
+`bun cmd/tests.ts -all` — 1581 corpus files (libjxl's testdata images × 23 cjxl
 presets, two of them only for sources with alpha; its JPEGs transcoded; the
 `.jxl` files that ship with libjxl; the 24 JPEG XL conformance testcases; and
-the three fixtures in `test/data/`):
+the four fixtures in `test/data/`):
 
 ```
-1580/1580 ok, 0 failed
-548 byte-exact, 1027 within tolerance (worst peak 23.00; 3.00 outside the presets with their own limit), 5 skipped
+1581/1581 ok, 0 failed
+548 byte-exact, 1028 within tolerance (worst peak 23.00; 2.00 outside the presets with their own limit), 5 skipped
 ```
 
 "ok" means byte-identical to `djxl file.jxl out.pam`, or inside the float
@@ -1847,6 +1847,20 @@ latency than three adds.
 Corpus **2.02x -> 1.99x**, the first time under 2x.
 
 ## Log
+
+### Default Y-to-B correlation for non-XYB VarDCT (issue #2)
+
+A file exported by Affinity Photo 2.6.0 decoded with blue near black. It is a
+lossy VarDCT frame in plain RGB (`uses_original_profile`, no YCbCr), which
+`cjxl` never writes, and it signals the channel correlation as "all
+default". We defaulted `base_correlation_b` to 0 for non-XYB frames, citing
+libjxl's `ColorCorrelationMap::Create(..., XYB=false)` -- but only libjxl's
+*encoder* passes `false` (and then writes the 0 explicitly). The decoder
+(`passes_state.cc`) takes the default `XYB = true`, so B gets 1.0 x Y for
+every frame; jxl-oxide and the spec agree. The file was stored as B - Y.
+Now 1.0 always; JPEG transcodes are unaffected because their encoder signals
+the 0. The file is `test/data/affinity_rgb_vardct.jxl`: peak 1, rms 0.43
+against `djxl` (was rms 48).
 
 ### Fuzzing: component targets, a TOC-aware mutator, libjxl as a live oracle
 One whole-file target ran a few inputs a second and spent most mutations
