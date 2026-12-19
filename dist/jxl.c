@@ -475,8 +475,7 @@ typedef struct {
     uint8_t alias_symbol;
     uint8_t alias_cutoff;
     uint16_t dist;
-    uint16_t alias_offset;
-    uint16_t alias_dist_xor;
+    uint32_t alias;
 } jxl_ans_bucket;
 
 typedef struct {
@@ -500,7 +499,7 @@ typedef struct {
     jxl_int_config *configs;
     int use_prefix;
     jxl_pfx_hist *pfx;
-    jxl_ans_hist *ans;
+    jxl_ans_hist ans;
     uint32_t state;
 
     int lz77_enabled;
@@ -524,16 +523,21 @@ uint32_t jxl_dec_read_clustered(jxl_dec *dec, jxl_br *br, uint32_t cluster,
                                 uint32_t dist_multiplier);
 
 static JXL_INLINE_HINT uint32_t jxl_ans_read_symbol(const jxl_ans_hist *h,
+                                                    uint32_t cluster,
                                                     jxl_br *br,
                                                     uint32_t *state) {
     uint32_t idx = *state & 0xfff;
     uint32_t i = idx >> h->log_bucket_size;
     uint32_t pos = idx & h->bucket_mask;
-    const jxl_ans_bucket *b = &h->buckets[i];
+
+    uint32_t bucket = ((cluster << 12) | idx) >> h->log_bucket_size;
+    const jxl_ans_bucket *b = &h->buckets[bucket];
     int map_to_alias = pos >= b->alias_cutoff;
     uint32_t symbol = map_to_alias ? b->alias_symbol : i;
-    uint32_t offset = (map_to_alias ? b->alias_offset : 0) + pos;
-    uint32_t dist = b->dist ^ (map_to_alias ? b->alias_dist_xor : 0);
+
+    uint32_t entry = map_to_alias ? b->alias : b->dist;
+    uint32_t offset = (entry >> 16) + pos;
+    uint32_t dist = entry & 0xffffu;
     uint32_t next_state = (*state >> 12) * dist + offset;
 
     if (next_state < (1u << 16)) {
@@ -2698,15 +2702,10 @@ static uint16_t ans_read_prefix(jxl_br *br) {
     }
 }
 
-static void ans_free(jxl_ctx *ctx, jxl_ans_hist *h) {
-    jxl_free(ctx, h->buckets);
-    h->buckets = NULL;
-}
-
 #define JXL_ANS_MAX_TABLE 256
 #define JXL_ANS_MAX_REPEATS (JXL_ANS_MAX_TABLE / 4)
 
-static int ans_parse(jxl_ctx *ctx, jxl_br *br, jxl_ans_hist *h,
+static int ans_parse(jxl_br *br, jxl_ans_bucket *buckets,
                      uint32_t log_alphabet_size) {
     uint32_t table_size = 1u << log_alphabet_size;
     uint32_t log_bucket_size = JXL_ANS_LOG_TAB_SIZE - log_alphabet_size;
@@ -2721,7 +2720,6 @@ static int ans_parse(jxl_ctx *ctx, jxl_br *br, jxl_ans_hist *h,
     uint32_t underfull[JXL_ANS_MAX_TABLE], overfull[JXL_ANS_MAX_TABLE];
     uint32_t nunder = 0, nover = 0;
 
-    h->buckets = NULL;
     if (log_alphabet_size > 8) return -1;
     memset(dist, 0, table_size * sizeof(dist[0]));
 
@@ -2826,23 +2824,16 @@ static int ans_parse(jxl_ctx *ctx, jxl_br *br, jxl_ans_hist *h,
     }
     if (br->err) return -1;
 
-    h->log_bucket_size = log_bucket_size;
-    h->bucket_mask = bucket_size - 1;
-    h->buckets = (jxl_ans_bucket *)jxl_calloc(ctx, table_size,
-                                              sizeof(jxl_ans_bucket));
-    if (!h->buckets) return -1;
-
     for (i = 0; i < table_size; i++) {
         if (dist[i] == JXL_ANS_TAB_SIZE) { single_sym = (int32_t)i; break; }
     }
     if (single_sym >= 0) {
 
         for (i = 0; i < table_size; i++) {
-            h->buckets[i].dist = dist[i];
-            h->buckets[i].alias_symbol = (uint8_t)single_sym;
-            h->buckets[i].alias_offset = (uint16_t)(bucket_size * i);
-            h->buckets[i].alias_cutoff = 0;
-            h->buckets[i].alias_dist_xor = (uint16_t)(dist[i] ^ JXL_ANS_TAB_SIZE);
+            buckets[i].dist = dist[i];
+            buckets[i].alias_symbol = (uint8_t)single_sym;
+            buckets[i].alias = ((bucket_size * i) << 16) | JXL_ANS_TAB_SIZE;
+            buckets[i].alias_cutoff = 0;
         }
         return 0;
     }
@@ -2866,18 +2857,16 @@ static int ans_parse(jxl_ctx *ctx, jxl_br *br, jxl_ans_hist *h,
     }
 
     for (i = 0; i < table_size; i++) {
-        h->buckets[i].dist = dist[i];
+        buckets[i].dist = dist[i];
         if (cutoff[i] == bucket_size) {
-            h->buckets[i].alias_symbol = (uint8_t)i;
-            h->buckets[i].alias_offset = 0;
-            h->buckets[i].alias_cutoff = 0;
-            h->buckets[i].alias_dist_xor = 0;
+            buckets[i].alias_symbol = (uint8_t)i;
+            buckets[i].alias = dist[i];
+            buckets[i].alias_cutoff = 0;
         } else {
-            h->buckets[i].alias_symbol = (uint8_t)alias_sym[i];
-            h->buckets[i].alias_offset = (uint16_t)(alias_off[i] - cutoff[i]);
-            h->buckets[i].alias_cutoff = (uint8_t)cutoff[i];
-            h->buckets[i].alias_dist_xor =
-                (uint16_t)(dist[i] ^ dist[alias_sym[i]]);
+            buckets[i].alias_symbol = (uint8_t)alias_sym[i];
+            buckets[i].alias = ((uint32_t)(alias_off[i] - cutoff[i]) << 16)
+                                  | dist[alias_sym[i]];
+            buckets[i].alias_cutoff = (uint8_t)cutoff[i];
         }
     }
     return 0;
@@ -2963,10 +2952,7 @@ void jxl_dec_free(jxl_dec *dec) {
         for (i = 0; i < dec->num_clusters; i++) pfx_free(dec->ctx, &dec->pfx[i]);
         jxl_free(dec->ctx, dec->pfx);
     }
-    if (dec->ans) {
-        for (i = 0; i < dec->num_clusters; i++) ans_free(dec->ctx, &dec->ans[i]);
-        jxl_free(dec->ctx, dec->ans);
-    }
+    jxl_free(dec->ctx, dec->ans.buckets);
     jxl_free(dec->ctx, dec->configs);
     jxl_free(dec->ctx, dec->clusters);
     jxl_free(dec->ctx, dec->window);
@@ -3104,11 +3090,15 @@ static int dec_parse_inner(jxl_ctx *ctx, jxl_dec *dec, jxl_br *br,
         }
         jxl_free(ctx, counts);
     } else {
-        dec->ans = (jxl_ans_hist *)jxl_calloc(ctx, dec->num_clusters,
-                                              sizeof(jxl_ans_hist));
-        if (!dec->ans) return -1;
+
+        uint32_t stride = 1u << log_alphabet_size;
+        dec->ans.log_bucket_size = JXL_ANS_LOG_TAB_SIZE - log_alphabet_size;
+        dec->ans.bucket_mask = (1u << dec->ans.log_bucket_size) - 1;
+        dec->ans.buckets = (jxl_ans_bucket *)jxl_malloc(
+            ctx, (size_t)dec->num_clusters * stride * sizeof(jxl_ans_bucket));
+        if (!dec->ans.buckets) return -1;
         for (i = 0; i < dec->num_clusters; i++) {
-            if (ans_parse(ctx, br, &dec->ans[i], log_alphabet_size) != 0) {
+            if (ans_parse(br, dec->ans.buckets + i * stride, log_alphabet_size) != 0) {
                 JXL_ERR(ctx, "invalid ANS histogram");
                 return -1;
             }
@@ -3171,7 +3161,7 @@ static int lz77_ensure_window(jxl_dec *dec) {
 
 static uint32_t dec_read_symbol(jxl_dec *dec, jxl_br *br, uint32_t cluster) {
     if (dec->use_prefix) return pfx_read(&dec->pfx[cluster], br);
-    return jxl_ans_read_symbol(&dec->ans[cluster], br, &dec->state);
+    return jxl_ans_read_symbol(&dec->ans, cluster, br, &dec->state);
 }
 
 uint32_t jxl_dec_read_clustered(jxl_dec *dec, jxl_br *br, uint32_t cluster,
@@ -7092,14 +7082,15 @@ modular_decode_grad_wp_nec(jxl_mchan *ch, jxl_pred_state *ps,
                     }
                     if (!flat_usable) goto not_flat;
 
-                    hist = dec->use_prefix ? NULL : &dec->ans[flat_leaf->cluster];
+                    hist = dec->use_prefix ? NULL : &dec->ans;
                     cfg = &dec->configs[flat_leaf->cluster];
                     for (;;) {
                         uint32_t *se = se_row + (size_t)x * 4;
                         uint32_t token;
                         int32_t diff;
                         if (hist) {
-                            token = jxl_ans_read_symbol(hist, br, &state);
+                            token = jxl_ans_read_symbol(hist, flat_leaf->cluster,
+                                                        br, &state);
                             if (token >= cfg->split)
                                 token = jxl_dec_hybrid_uint(br, cfg, token);
                         } else {
@@ -12370,7 +12361,7 @@ int jxl_write_hf_coeff(jxl_ctx *ctx, jxl_br *br,
                             break;
                         }
                         cl = clusters[coeff_ctx];
-                        ucoeff = jxl_ans_read_symbol(&dist->ans[cl], &lbr,
+                        ucoeff = jxl_ans_read_symbol(&dist->ans, cl, &lbr,
                                                      &state);
                         if (ucoeff >= dist->configs[cl].split) {
                             ucoeff = jxl_dec_hybrid_uint(
