@@ -1131,7 +1131,7 @@ int jxl_write_hf_coeff(jxl_ctx *ctx, jxl_br *br,
                             break;
                         }
                         cl = clusters[coeff_ctx];
-                        ucoeff = jxl_ans_read_symbol(&dist->ans[cl], &lbr,
+                        ucoeff = jxl_ans_read_symbol(&dist->ans, cl, &lbr,
                                                      &state);
                         if (ucoeff >= dist->configs[cl].split) {
                             ucoeff = jxl_dec_hybrid_uint(

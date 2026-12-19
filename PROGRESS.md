@@ -92,6 +92,34 @@ for the exceptions.
 
 ## Performance
 
+### ANS cluster tables on Windows x64
+
+Winperf on `5fe3b66` attributed 25.7% of BGRA decode samples on `flower.v_d1.jxl` to
+high-frequency coefficient decoding including its callees. ANS clusters
+share an alphabet size, so their buckets now occupy one allocation per
+entropy stream. The cluster and 12-bit state index select a bucket directly.
+Packing the alias frequency and offset together keeps the bucket at eight
+bytes and removes the frequency XOR from the symbol loop.
+
+MSVC x64 BGRA decode, alternating binaries on one logical CPU, median of
+six batches of three decodes per binary after a warmup. Times in ms on
+the flower presets, compared with `664a760` after the checkout advanced.
+
+| Preset | Before | After | Time saved |
+|---|---:|---:|---:|
+| Modular e7 | 574.05 | 550.57 | 4.1% |
+| JPEG q85 4:4:4 | 63.11 | 60.51 | 4.1% |
+| VarDCT progressive | 110.31 | 106.16 | 3.8% |
+| JPEG q85 4:2:0 | 50.70 | 48.91 | 3.5% |
+| VarDCT d05 | 89.88 | 87.30 | 2.9% |
+| Modular e1 | 89.13 | 87.04 | 2.3% |
+| VarDCT d1 | 101.53 | 100.58 | 0.9% |
+
+All 1581 first-frame PAM outputs matched the baseline byte-for-byte.
+`tests.ts -all` reported 548 exact, 1028 within tolerance and 5 skipped.
+
+### Comparison with libjxl
+
 `bun cmd/bench.ts` links the `dist/` amalgamation and libjxl's static
 libraries into one process and times both, single-threaded. Over the whole
 1580-file corpus we are **about 0.96x libjxl** (0.965x after banded

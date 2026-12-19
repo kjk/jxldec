@@ -2973,14 +2973,15 @@ modular_decode_grad_wp_nec(jxl_mchan *ch, jxl_pred_state *ps,
                     if (!flat_usable) goto not_flat;
                     /* The run reads one cluster, so with ANS its histogram
                        and the coder state are held here for the duration. */
-                    hist = dec->use_prefix ? NULL : &dec->ans[flat_leaf->cluster];
+                    hist = dec->use_prefix ? NULL : &dec->ans;
                     cfg = &dec->configs[flat_leaf->cluster];
                     for (;;) {
                         uint32_t *se = se_row + (size_t)x * 4;
                         uint32_t token;
                         int32_t diff;
                         if (hist) {
-                            token = jxl_ans_read_symbol(hist, br, &state);
+                            token = jxl_ans_read_symbol(hist, flat_leaf->cluster,
+                                                        br, &state);
                             if (token >= cfg->split)
                                 token = jxl_dec_hybrid_uint(br, cfg, token);
                         } else {

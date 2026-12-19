@@ -424,8 +424,7 @@ typedef struct {
     uint8_t alias_symbol;
     uint8_t alias_cutoff;
     uint16_t dist;
-    uint16_t alias_offset;
-    uint16_t alias_dist_xor;
+    uint32_t alias;  /* offset in high 16 bits, frequency in low 16 */
 } jxl_ans_bucket;
 
 typedef struct {
@@ -449,7 +448,7 @@ typedef struct {
     jxl_int_config *configs;  /* per cluster */
     int use_prefix;
     jxl_pfx_hist *pfx;        /* per cluster (prefix codes) */
-    jxl_ans_hist *ans;        /* per cluster (ANS) */
+    jxl_ans_hist ans;         /* all clusters share the bucket geometry */
     uint32_t state;           /* ANS state */
 
     int lz77_enabled;
@@ -476,16 +475,21 @@ uint32_t jxl_dec_read_clustered(jxl_dec *dec, jxl_br *br, uint32_t cluster,
    can keep the state in a register across samples instead of going through
    dec->state and two calls for each. */
 static JXL_INLINE_HINT uint32_t jxl_ans_read_symbol(const jxl_ans_hist *h,
+                                                    uint32_t cluster,
                                                     jxl_br *br,
                                                     uint32_t *state) {
     uint32_t idx = *state & 0xfff;   /* the 12-bit ANS table position */
     uint32_t i = idx >> h->log_bucket_size;
     uint32_t pos = idx & h->bucket_mask;
-    const jxl_ans_bucket *b = &h->buckets[i];
+    /* Each cluster spans 4096 positions. Index the shared array directly. */
+    uint32_t bucket = ((cluster << 12) | idx) >> h->log_bucket_size;
+    const jxl_ans_bucket *b = &h->buckets[bucket];
     int map_to_alias = pos >= b->alias_cutoff;
     uint32_t symbol = map_to_alias ? b->alias_symbol : i;
-    uint32_t offset = (map_to_alias ? b->alias_offset : 0) + pos;
-    uint32_t dist = b->dist ^ (map_to_alias ? b->alias_dist_xor : 0);
+    /* The primary frequency zero-extends to an entry with offset zero. */
+    uint32_t entry = map_to_alias ? b->alias : b->dist;
+    uint32_t offset = (entry >> 16) + pos;
+    uint32_t dist = entry & 0xffffu;
     uint32_t next_state = (*state >> 12) * dist + offset;
 
     if (next_state < (1u << 16)) {
