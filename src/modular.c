@@ -491,8 +491,15 @@ typedef struct {
     int64_t subpred[4];
 } jxl_sc_result;
 
+/* Power of two so one OR and comparison checks all four indices. */
+#define JXL_SC_WEIGHTS 512
+typedef struct {
+    uint32_t lane[4][JXL_SC_WEIGHTS];
+} jxl_sc_weights;
+
 typedef struct {
     uint32_t width, x, y;
+    const jxl_sc_weights *weights;
     int32_t *true_err_row;
     uint32_t *subpred_err_row;   /* 4 per column */
     jxl_wp_header wp;
@@ -604,7 +611,7 @@ static JXL_INLINE_HINT uint32_t sc_weight_one(uint32_t err_sum, uint32_t wn,
     if (err_sum <= 62)
         return 4 + wn * dl[err_sum + 1];
     uint64_t v = ((uint64_t)err_sum + 1) >> 5;
-    uint32_t shift = v > 1 ? jxl_floor_log2_u64(v) : 0;
+    uint32_t shift = jxl_floor_log2_u64(v);  /* err_sum >= 63, so v >= 2 */
     uint32_t idx = (err_sum >> shift) + 1;
     if (idx > 64) idx = 64;
     return 4 + ((wn * dl[idx]) >> shift);
@@ -624,7 +631,7 @@ static void sc_predict(const jxl_sc_pred *sc, int32_t n, int32_t nw, int32_t ne,
     uint32_t es0, es1, es2, es3;
     uint32_t wt0, wt1, wt2, wt3;
     uint32_t sum_weights;
-    int log_weight = 0;
+    int log_weight;
     int64_t s;
     /* The four sub-predictions and the prediction stay in locals until the
        end. They are read back a few lines below, and written through `out`
@@ -658,26 +665,21 @@ static void sc_predict(const jxl_sc_pred *sc, int32_t n, int32_t nw, int32_t ne,
     es2 = sc->subpred_err_nw_ww[2] + sc->subpred_err_n_w[2] + sc->subpred_err_ne[2];
     es3 = sc->subpred_err_nw_ww[3] + sc->subpred_err_n_w[3] + sc->subpred_err_ne[3];
 
-#define JXL_SC_WEIGHT(es, wn) (                                                   sc_weight_one((es), (wn), dl))
-
-    if (sc->default_wp) {
-        wt0 = JXL_SC_WEIGHT(es0, 13);
-        wt1 = JXL_SC_WEIGHT(es1, 12);
-        wt2 = JXL_SC_WEIGHT(es2, 12);
-        wt3 = JXL_SC_WEIGHT(es3, 12);
+    if (sc->weights && (es0 | es1 | es2 | es3) < JXL_SC_WEIGHTS) {
+        wt0 = sc->weights->lane[0][es0];
+        wt1 = sc->weights->lane[1][es1];
+        wt2 = sc->weights->lane[2][es2];
+        wt3 = sc->weights->lane[3][es3];
     } else {
-        wt0 = JXL_SC_WEIGHT(es0, sc->wp.w0);
-        wt1 = JXL_SC_WEIGHT(es1, sc->wp.w1);
-        wt2 = JXL_SC_WEIGHT(es2, sc->wp.w2);
-        wt3 = JXL_SC_WEIGHT(es3, sc->wp.w3);
+        wt0 = sc_weight_one(es0, sc->wp.w0, dl);
+        wt1 = sc_weight_one(es1, sc->wp.w1, dl);
+        wt2 = sc_weight_one(es2, sc->wp.w2, dl);
+        wt3 = sc_weight_one(es3, sc->wp.w3, dl);
     }
-#undef JXL_SC_WEIGHT
 
     sum_weights = wt0 + wt1 + wt2 + wt3;
-    {
-        uint32_t v = sum_weights >> 4;
-        if (v > 1) log_weight = (int)jxl_floor_log2_u64(v);
-    }
+    /* Each weight is at least four, so the bit scan is never on zero. */
+    log_weight = (int)jxl_floor_log2_u64(sum_weights >> 4);
     wt0 >>= log_weight; wt1 >>= log_weight;
     wt2 >>= log_weight; wt3 >>= log_weight;
     sum_weights = wt0 + wt1 + wt2 + wt3;
@@ -728,17 +730,15 @@ static void sc_predict(const jxl_sc_pred *sc, int32_t n, int32_t nw, int32_t ne,
     out->prediction = pred;
 
     {
-        int64_t max_error = te_w;
-        int64_t a = te_n < 0 ? -te_n : te_n;
-        int64_t b = max_error < 0 ? -max_error : max_error;
-        if (a > b) max_error = te_n;
-        a = te_nw < 0 ? -te_nw : te_nw;
-        b = max_error < 0 ? -max_error : max_error;
-        if (a > b) max_error = te_nw;
-        a = te_ne < 0 ? -te_ne : te_ne;
-        b = max_error < 0 ? -max_error : max_error;
-        if (a > b) max_error = te_ne;
-        out->max_error = (int32_t)max_error;
+        /* Compare pairs independently. Earlier neighbours win ties. */
+        int64_t aw = te_w < 0 ? -te_w : te_w;
+        int64_t an = te_n < 0 ? -te_n : te_n;
+        int64_t anw = te_nw < 0 ? -te_nw : te_nw;
+        int64_t ane = te_ne < 0 ? -te_ne : te_ne;
+        int64_t first = aw >= an ? te_w : te_n;
+        int64_t second = anw >= ane ? te_nw : te_ne;
+        out->max_error = (int32_t)((aw >= an ? aw : an) >= (anw >= ane ? anw : ane)
+                                   ? first : second);
     }
 }
 
@@ -3095,6 +3095,7 @@ int jxl_modular_decode(jxl_ctx *ctx, jxl_modular *m, jxl_chanlist *cl,
     int wp_lut_local = 0;   /* we allocated it and still own it             */
     const jxl_ma_leaf **wp_lut = NULL;
     const uint8_t *wp_cluster_lut = NULL;
+    jxl_sc_weights *weights = NULL;
     jxl_ma_config spec;
     int spec_ok = 0;
     int rle1_fast;
@@ -3254,6 +3255,23 @@ int jxl_modular_decode(jxl_ctx *ctx, jxl_modular *m, jxl_chanlist *cl,
                              prev, nprev) != 0)
             goto done;
 
+        /* All channels in this stream share the WP header. Amortize the
+           8 KiB table over large channels only. Small channels, large errors
+           and allocation failures use the same calculation directly. */
+        if (channel_need_sc && !weights && (uint64_t)ch->w * ch->h >= 16384) {
+            weights = (jxl_sc_weights *)jxl_malloc(ctx, sizeof(*weights));
+            if (weights) {
+                uint32_t e;
+                for (e = 0; e < JXL_SC_WEIGHTS; e++) {
+                    weights->lane[0][e] = sc_weight_one(e, ps.sc.wp.w0, jxl_div_lookup);
+                    weights->lane[1][e] = sc_weight_one(e, ps.sc.wp.w1, jxl_div_lookup);
+                    weights->lane[2][e] = sc_weight_one(e, ps.sc.wp.w2, jxl_div_lookup);
+                    weights->lane[3][e] = sc_weight_one(e, ps.sc.wp.w3, jxl_div_lookup);
+                }
+            }
+        }
+        ps.sc.weights = weights;
+
         /* Fast track: leaf as a function of the clamped WP error alone.
            Building the table costs JXL_WP_LUT_N walks, so it only pays on a
            channel with many more samples than that. sc_predict still runs --
@@ -3305,8 +3323,8 @@ int jxl_modular_decode(jxl_ctx *ctx, jxl_modular *m, jxl_chanlist *cl,
                     cluster = wp_cluster_lut                               \
                                   ? wp_cluster_lut[lut_idx]                 \
                                   : wp_lut[lut_idx]->cluster;               \
-                    token = jxl_dec_read_clustered(dec, br, cluster,       \
-                                                   dist_multiplier);       \
+                    token = jxl_dec_read_clustered_no_lz77(dec, br,        \
+                                                            cluster);      \
                     value = (int32_t)(                                     \
                         (uint32_t)jxl_unpack_signed(token) +                \
                         (uint32_t)(int32_t)((pred.prediction + 3) >> 3));   \
@@ -3676,6 +3694,7 @@ int jxl_modular_decode(jxl_ctx *ctx, jxl_modular *m, jxl_chanlist *cl,
     rc = 0;
 
 done:
+    jxl_free(ctx, weights);
     jxl_free(ctx, spec.flat);
     if (wp_lut_local) jxl_free(ctx, wp_lut);
     pred_state_free(ctx, &ps);

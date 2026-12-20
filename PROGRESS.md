@@ -92,6 +92,26 @@ for the exceptions.
 
 ## Performance
 
+### Modular predictor weights on Windows x64
+
+Large weighted-predictor channels share an optional 8 KiB table per
+Modular stream. It caches the four header-specific weights for error
+sums 0 through 511. Larger errors and missing tables use the original
+formula. Pairwise maximum-error comparisons preserve tie order. The
+WP-only loop already excludes LZ77, so it uses the literal reader.
+
+MSVC x64 BGRA decode against `ef9c369`, one logical CPU, alternating
+binaries, median of four warmed batches per binary. On `flower.m_e3`
+the time fell from 396.83 to 363.34 ms (-8.4%) and from 398.00 to
+361.04 ms (-9.3%) on a repeat with three decodes per batch. Effort 7
+and 9 on flower saved 2.9% and 3.8%, HDR room effort 7 saved 4.1%.
+Progressive VarDCT was inconclusive (+2.8%, then -0.3%). A larger
+1024-entry table slowed HDR room, and omitting the table saved less
+than 1% on flower efforts 7 and 9.
+
+All 1581 first-frame PAMs matched the baseline byte-for-byte. The
+djxl suite had 548 exact, 1028 within tolerance and five skips.
+
 ### ANS cluster tables on Windows x64
 
 Winperf on `5fe3b66` attributed 25.7% of BGRA decode samples on `flower.v_d1.jxl` to
